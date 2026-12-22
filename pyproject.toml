@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68,<77", "wheel>=0.41,<1"]
+requires = ["setuptools>=68,<85", "wheel>=0.41,<1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -38,7 +38,10 @@ modelscan = ["modelscan>=0.8,<1"]
 llmguard = ["llm-guard>=0.3,<0.4"]
 proxy = ["fastapi>=0.110,<1", "uvicorn>=0.23,<1", "httpx>=0.24,<1"]
 garak = ["garak>=0.9,<1"]
-dev = ["pytest>=8,<10", "fastapi>=0.110,<1", "httpx>=0.24,<1", "build>=1,<2"]
+dev = [
+  "pytest>=8,<10", "fastapi>=0.110,<1", "httpx>=0.24,<1", "build>=1,<2",
+  "ruff>=0.8,<1",
+]
 
 [project.urls]
 Homepage = "https://github.com/gexiro-global/llm-security-gates"
@@ -58,3 +61,10 @@ llm_security_gates = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "RUF001", "RUF002", "RUF003"]

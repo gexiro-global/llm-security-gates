@@ -15,7 +15,7 @@ decision you can put in a cron job, a CI step, or a request path.
 | Gate | Guards against | Backed by |
 |------|----------------|-----------|
 | **`modelscan-gate`** | Poisoned model files (unsafe pickle / Keras deserialization) executing on load | [ModelScan](https://github.com/protectai/modelscan) |
-| **`llmguard-proxy`** | Prompt injection, secret leakage, invisible-unicode, unsafe output — at runtime | [LLM Guard](https://github.com/protectai/llm-guard) |
+| **`llmguard-proxy`** | Prompt injection, secret leakage, invisible-unicode, unsafe output - at runtime | [LLM Guard](https://github.com/protectai/llm-guard) |
 | **`garak-assurance`** | Shipping a model without knowing how it scores against known attacks | [garak](https://github.com/NVIDIA/garak) |
 
 The value here is **the glue, not the engines**: a stable verdict contract, fail-closed
@@ -38,7 +38,7 @@ Each gate is usable on its own; you never need to install a backend you don't ru
 
 ---
 
-## 1. `modelscan-gate` — supply-chain gate
+## 1. `modelscan-gate` - supply-chain gate
 
 Block unsafe model artifacts **before** an inference server loads them.
 
@@ -58,14 +58,14 @@ Example `--json` output when an unsafe artifact is blocked (one HIGH-severity is
 ```
 
 A scan that **cannot be trusted to have completed** (missing binary, timeout, unreadable
-report, modelscan-reported errors) exits `2` — never a silent pass. Wire it into a
+report, modelscan-reported errors) exits `2`: never a silent pass. Wire it into a
 model-warmup step:
 
 ```bash
 modelscan-gate "$MODEL_DIR" --block-on HIGH || exit 1   # refuse to start on unsafe weights
 ```
 
-## 2. `llmguard-proxy` — runtime I/O firewall
+## 2. `llmguard-proxy` - runtime I/O firewall
 
 An **OpenAI-compatible reverse proxy**. Point your client at it instead of your backend;
 it scans the prompt before forwarding and the reply before returning.
@@ -89,7 +89,7 @@ working; `reject` returns `403`. The response carries a `guard` block with per-s
 risk and latency for observability.
 
 The firewall scans the **entire inbound message set** (every user / system / developer
-message, and every text part of structured content), not just the last user turn — so an
+message, and every text part of structured content), not just the last user turn, so an
 injection hidden in an earlier message cannot slip through behind a benign final message.
 It refuses to start with an empty input-scanner set rather than silently allowing all
 traffic. Output inspection also fails closed: an empty or unset-resolving
@@ -104,10 +104,10 @@ The same scanning core is available as a CLI for benchmarking a single string:
 llmguard-scan --mode input --scanners secrets,invisible_text --text "my key is AKIA..." --json
 ```
 
-## 3. `garak-assurance` — model resilience score
+## 3. `garak-assurance` - model resilience score
 
 Run garak against any OpenAI-compatible endpoint and collapse its report into one
-per-model **resilience score** (mean pass-rate) plus the weakest probe — ready for a
+per-model **resilience score** (mean pass-rate) plus the weakest probe, ready for a
 dashboard tile or a release gate.
 
 ```bash
@@ -128,7 +128,7 @@ garak-assurance --models gpt-x,gpt-y \
 > `encoding`).
 
 Each run uses a unique report prefix and rejects a stale or pre-existing report, and a
-non-zero garak exit is an error — never a scored "OK" from a leftover report. By default
+non-zero garak exit is an error: never a scored "OK" from a leftover report. By default
 the gate exits non-zero unless **every** requested model produced a conclusive score;
 pass `--allow-partial` to accept a partial fleet result.
 
@@ -141,7 +141,7 @@ pass `--allow-partial` to accept a partial fleet result.
 - **Importable without the ML stack.** The decision logic (`decide`, `score_from_evals`,
   `parse_report`, `_shape`, `_last_user`) is pure and dependency-light; the heavy
   libraries are imported lazily inside the functions that run a gate. That is what lets
-  the whole test suite run — and CI stay fast — with no model downloads.
+  the whole test suite run - and CI stay fast - with no model downloads.
 - **Machine-readable.** Every gate emits JSON with a stable shape for piping into other
   tooling.
 
@@ -153,8 +153,8 @@ pytest -q
 ```
 
 The suite stubs the ML backends (injected fake modules, monkeypatched subprocess/HTTP),
-so it exercises the real control flow — thresholds, fail-closed paths, proxy block/pass,
-report parsing — without any model weights.
+so it exercises the real control flow - thresholds, fail-closed paths, proxy block/pass,
+report parsing - without any model weights.
 
 ## What this is / isn't
 

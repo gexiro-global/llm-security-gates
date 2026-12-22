@@ -77,7 +77,7 @@ def validate_report(report) -> dict:
         counts = {k: int(v or 0) for k, v in sev.items()}
         total = int(summary.get("total_issues", 0) or 0)
     except (TypeError, ValueError) as exc:
-        raise ScanError(f"non-numeric issue counts in summary: {exc}")
+        raise ScanError(f"non-numeric issue counts in summary: {exc}") from exc
     # Counts must be non-negative. A negative count (e.g. HIGH=-1, CRITICAL=1)
     # can cancel a real issue out of the blocking sum and forge a PASS.
     if total < 0 or any(v < 0 for v in counts.values()):
