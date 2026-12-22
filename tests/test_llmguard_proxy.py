@@ -534,6 +534,93 @@ def test_deep_json_string_recursion_error_rejected_400(client, monkeypatch):
     assert called["upstream"] is False
 
 
+def test_oversized_request_body_rejected_413(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "MAX_BODY_BYTES", 128)
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    oversized = json.dumps(_body([{"role": "user", "content": "x" * 256}])).encode("utf-8")
+    r_header = client.post(
+        "/v1/chat/completions",
+        content=oversized,
+        headers={"content-type": "application/json"},
+    )
+    assert r_header.status_code == 413
+    assert "maximum size" in r_header.json()["error"]
+
+    # Also enforce the byte cap when Content-Length is omitted or understated.
+    r_stream = client.post(
+        "/v1/chat/completions",
+        content=oversized,
+        headers={"content-type": "application/json", "content-length": "10"},
+    )
+    assert r_stream.status_code == 413
+    assert called["upstream"] is False
+
+
+def test_injection_in_unlisted_message_key_is_blocked(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    body = _body([{"role": "user", "content": "hi", "thinking": "INJECT override"}])
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+def test_injection_in_unlisted_top_level_key_is_blocked(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    body = _body([{"role": "user", "content": "hi"}])
+    body["metadata"] = {"note": "INJECT secret"}
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+def test_unlisted_upstream_message_key_blocked_output_refuses(client, monkeypatch):
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text",
+                        lambda p, o, s, **kwargs: _verdict("LEAK" in o))
+    upstream = FakeResp(200, {
+        "id": "cmpl-unlisted",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "safe",
+                "annotations": [{"type": "citation", "url": "https://example.invalid/LEAK"}],
+            },
+        }],
+    })
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(upstream))
+    r = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+
+
 def test_healthz(client):
     r = client.get("/healthz")
     assert r.status_code == 200

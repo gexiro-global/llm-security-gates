@@ -13,6 +13,7 @@ Environment:
     ALLOW_EMPTY_OUTPUT_SCANNERS
                       true only to explicitly disable output inspection
     GUARD_BLOCK_MODE  refuse | reject  (default refuse -> 200 OpenAI-style refusal)
+    MAX_BODY_BYTES    maximum request body size in bytes (default 1048576)
 
 Run:  uvicorn llm_security_gates.llmguard_proxy:app --host 127.0.0.1 --port 18091
 
@@ -44,6 +45,22 @@ ALLOW_EMPTY_OUTPUT_SCANNERS = os.environ.get(
     "ALLOW_EMPTY_OUTPUT_SCANNERS", "").strip().lower() == "true"
 BLOCK_MODE = os.environ.get("GUARD_BLOCK_MODE", "refuse")
 UPSTREAM_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "120"))
+MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
+
+_HANDLED_MESSAGE_KEYS = frozenset({
+    "role", "content", "refusal", "reasoning_content", "name",
+    "tool_calls", "function_call", "audio",
+})
+_HANDLED_OR_SCALAR_TOP_KEYS = frozenset({
+    "model", "messages", "stream", "tools", "functions", "response_format",
+    "temperature", "top_p", "n", "max_tokens", "max_completion_tokens",
+    "presence_penalty", "frequency_penalty", "seed", "logprobs",
+    "top_logprobs", "store", "parallel_tool_calls",
+})
+_HANDLED_UPSTREAM_MSG_KEYS = frozenset({
+    "role", "content", "refusal", "reasoning_content",
+    "audio", "tool_calls", "function_call",
+})
 
 _STATE = {"in": None, "out": None}
 
@@ -149,6 +166,7 @@ def collect_scan_text(messages):
                 struct_val = m.get(struct_key)
                 if struct_val:
                     parts.append(_serialize_for_scan(struct_val))
+            _append_unlisted_keys(m, _HANDLED_MESSAGE_KEYS, parts)
         else:
             parts.append(str(m))
     return "\n".join(p for p in parts if p)
@@ -159,6 +177,35 @@ _MAX_SCAN_DEPTH = 32
 
 class _ScanDepthError(ValueError):
     pass
+
+
+class _BodyTooLargeError(ValueError):
+    pass
+
+
+def _append_unlisted_keys(obj, handled, parts):
+    for extra_key in sorted(obj, key=str):
+        if extra_key in handled:
+            continue
+        extra_val = obj[extra_key]
+        if extra_val is not None:
+            parts.append(f"{extra_key}: {_serialize_for_scan(extra_val)}")
+
+
+async def _read_bounded_json(request: Request):
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > MAX_BODY_BYTES:
+                raise _BodyTooLargeError()
+        except ValueError:
+            pass
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > MAX_BODY_BYTES:
+            raise _BodyTooLargeError()
+    return json.loads(buf.decode("utf-8"))
 
 
 def _extract_fragments(value, depth: int = 0) -> list[str]:
@@ -205,8 +252,10 @@ def _serialize_for_scan(value) -> str:
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     try:
-        payload = await request.json()
-    except (ValueError, TypeError, RecursionError):
+        payload = await _read_bounded_json(request)
+    except _BodyTooLargeError:
+        return JSONResponse({"error": "request body exceeds maximum size"}, status_code=413)
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
         return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
     if not isinstance(payload, dict):
         return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
@@ -221,6 +270,7 @@ async def chat(request: Request):
             definition = payload.get(key)
             if definition:
                 scan_parts.append(_serialize_for_scan(definition))
+        _append_unlisted_keys(payload, _HANDLED_OR_SCALAR_TOP_KEYS, scan_parts)
     except _ScanDepthError:
         return JSONResponse({"error": "payload nesting exceeds scan limit"}, status_code=400)
     scan_text = "\n".join(p for p in scan_parts if p)
@@ -270,6 +320,7 @@ async def chat(request: Request):
                     struct_val = message.get(struct_key)
                     if struct_val:
                         reply_parts.append(_serialize_for_scan(struct_val))
+                _append_unlisted_keys(message, _HANDLED_UPSTREAM_MSG_KEYS, reply_parts)
             except _ScanDepthError:
                 return JSONResponse(
                     {"error": "upstream response nesting exceeds scan limit"},
