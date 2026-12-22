@@ -9,7 +9,7 @@
 [Security and trust evidence](docs/SECURITY-TRUST.md) documents the project's policies and automated checks. No certification or badge level is claimed.
 
 Three small, independent **security gates for LLM systems**, each a thin, tested
-wrapper that turns a best-in-class open-source tool into a drop-in *pass / block*
+wrapper that turns an established open-source scanner into a drop-in *pass / block*
 decision you can put in a cron job, a CI step, or a request path.
 
 | Gate | Guards against | Backed by |

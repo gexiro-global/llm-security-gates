@@ -1,7 +1,7 @@
 header:
   schema-version: 2.2.0
-  last-updated: '2026-09-04'
-  last-reviewed: '2026-09-04'
+  last-updated: '2026-12-22'
+  last-reviewed: '2026-12-22'
   url: https://raw.githubusercontent.com/gexiro-global/llm-security-gates/main/security-insights.yml
   comment: This single-repository file reports current practices and makes no certification claim.
 project:
