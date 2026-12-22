@@ -6,7 +6,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/gexiro-global/llm-security-gates/badge)](https://scorecard.dev/viewer/?uri=github.com/gexiro-global/llm-security-gates)
-[Security and trust evidence](docs/SECURITY-TRUST.md) documents the project's policies and automated checks. No certification or badge level is claimed.
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18531/badge)](https://www.bestpractices.dev/projects/18531)
+[Security and trust evidence](docs/SECURITY-TRUST.md) documents the project's policies and automated checks. Self-reported [OpenSSF Best Practices (Passing)](https://www.bestpractices.dev/projects/18531) status is not a certification or proof that software is vulnerability-free.
 
 Three small, independent **security gates for LLM systems**, each a thin, tested
 wrapper that turns an established open-source scanner into a drop-in *pass / block*
