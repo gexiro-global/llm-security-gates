@@ -432,6 +432,108 @@ def test_over_depth_upstream_tool_calls_rejected_502(client, monkeypatch):
     assert "nesting" in r.json()["error"]
 
 
+def test_injection_in_client_message_tool_calls_is_blocked(client, monkeypatch):
+    called = {"upstream": False}
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+    body = _body([{
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "call_in",
+            "type": "function",
+            "function": {"name": "run", "arguments": '{"cmd": "INJECT"}'},
+        }],
+    }])
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+def test_over_depth_client_message_tool_calls_rejected_400(client, monkeypatch):
+    called = {"upstream": False}
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+    nested = "leaf"
+    for _ in range(34):
+        nested = {"nested": nested}
+    body = _body([{
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "call_deep",
+            "type": "function",
+            "function": {"name": "f", "arguments": json.dumps(nested)},
+        }],
+    }])
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 400
+    assert "nesting" in r.json()["error"]
+    assert called["upstream"] is False
+
+
+def test_depth_limit_exact_boundary_32_allowed_33_rejected(client, monkeypatch):
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(_upstream_ok()))
+
+    ok_nested = "leaf"
+    for _ in range(32):
+        ok_nested = {"k": ok_nested}
+    body_ok = _body([{"role": "user", "content": "hi"}])
+    body_ok["response_format"] = ok_nested
+    r_ok = client.post("/v1/chat/completions", json=body_ok)
+    assert r_ok.status_code == 200
+
+    bad_nested = "leaf"
+    for _ in range(33):
+        bad_nested = {"k": bad_nested}
+    body_bad = _body([{"role": "user", "content": "hi"}])
+    body_bad["response_format"] = bad_nested
+    r_bad = client.post("/v1/chat/completions", json=body_bad)
+    assert r_bad.status_code == 400
+    assert "nesting" in r_bad.json()["error"]
+
+
+def test_deep_json_string_recursion_error_rejected_400(client, monkeypatch):
+    called = {"upstream": False}
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+    real_loads = json.loads
+
+    def _fake_loads(raw, *a, **k):
+        if raw == '{"deep": 1}':
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(raw, *a, **k)
+
+    monkeypatch.setattr(proxy.json, "loads", _fake_loads)
+    body = _body([{"role": "user", "content": "hi"}])
+    body["response_format"] = {"schema": '{"deep": 1}'}
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 400
+    assert "nesting" in r.json()["error"]
+    assert called["upstream"] is False
+
+
 def test_healthz(client):
     r = client.get("/healthz")
     assert r.status_code == 200
