@@ -141,7 +141,14 @@ def collect_scan_text(messages):
     parts = []
     for m in messages or []:
         if isinstance(m, dict):
-            parts.append(_message_text(m.get("content")))
+            for text_key in ("content", "refusal", "reasoning_content", "name"):
+                val = _message_text(m.get(text_key))
+                if val:
+                    parts.append(val)
+            for struct_key in ("tool_calls", "function_call", "audio"):
+                struct_val = m.get(struct_key)
+                if struct_val:
+                    parts.append(_serialize_for_scan(struct_val))
         else:
             parts.append(str(m))
     return "\n".join(p for p in parts if p)
@@ -165,7 +172,9 @@ def _extract_fragments(value, depth: int = 0) -> list[str]:
         if stripped[:1] in ("{", "[", '"'):
             try:
                 nested = json.loads(value)
-            except (ValueError, TypeError, RecursionError):
+            except RecursionError as exc:
+                raise _ScanDepthError("payload nesting exceeds scan limit") from exc
+            except (ValueError, TypeError):
                 nested = None
             if nested is not None and nested != value:
                 fragments.extend(_extract_fragments(nested, depth + 1))
@@ -206,8 +215,8 @@ async def chat(request: Request):
                             status_code=400)
 
     messages = payload.get("messages")
-    scan_parts = [collect_scan_text(messages)]
     try:
+        scan_parts = [collect_scan_text(messages)]
         for key in ("tools", "functions", "response_format"):
             definition = payload.get(key)
             if definition:
