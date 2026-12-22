@@ -17,5 +17,5 @@ Please include:
 - The package version and your Python version.
 
 This project is defensive tooling. A finding is most valuable when it shows a gate
-**failing open** — a case where a scan/guard should have blocked but did not. Do not
+**failing open**: a case where a scan/guard should have blocked but did not. Do not
 include secrets or third-party data in reports.

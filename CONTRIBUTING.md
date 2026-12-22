@@ -14,7 +14,7 @@ python -m pip install -e ".[dev]"
 pytest -q
 ```
 
-The suite runs **without any ML backend** — the heavy libraries (ModelScan, LLM
+The suite runs **without any ML backend**: the heavy libraries (ModelScan, LLM
 Guard, garak) are imported lazily and stubbed in tests. Keep it that way: put new
 decision logic in pure functions and inject/monkeypatch the network or subprocess
 boundary so tests stay offline and fast.
