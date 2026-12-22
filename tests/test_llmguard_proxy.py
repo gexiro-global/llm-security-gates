@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -379,6 +381,55 @@ def test_audio_transcript_and_escaped_tool_args_blocked_output(client, monkeypat
     r2 = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
     assert r2.status_code == 200
     assert "blocked" in r2.json()["choices"][0]["message"]["content"]
+
+
+def test_over_depth_input_payload_rejected_400(client, monkeypatch):
+    called = {"upstream": False}
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+    nested = "leaf"
+    for _ in range(34):
+        nested = {"nested": nested}
+    body = _body([{"role": "user", "content": "hi"}])
+    body["response_format"] = nested
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 400
+    assert "nesting" in r.json()["error"]
+    assert called["upstream"] is False
+
+
+def test_over_depth_upstream_tool_calls_rejected_502(client, monkeypatch):
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+    nested = "leaf"
+    for _ in range(34):
+        nested = {"nested": nested}
+    resp = FakeResp(200, {
+        "id": "cmpl-depth",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "f", "arguments": json.dumps(nested)},
+                }],
+            },
+        }],
+    })
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(resp))
+    r = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r.status_code == 502
+    assert "nesting" in r.json()["error"]
 
 
 def test_healthz(client):
