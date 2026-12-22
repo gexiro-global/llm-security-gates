@@ -71,13 +71,33 @@ def test_load_scanners_allows_explicit_empty_output_opt_out(monkeypatch):
 # ---- fakes ----
 
 class FakeResp:
-    def __init__(self, status_code, payload=None, text=""):
+    def __init__(self, status_code, payload=None, text="", headers=None, chunks=None):
         self.status_code = status_code
         self._payload = payload
         self.text = text
+        self.headers = headers or {}
+        self._chunks = chunks
 
-    def json(self):
-        return self._payload
+    async def aiter_bytes(self):
+        if self._chunks is not None:
+            for chunk in self._chunks:
+                yield chunk
+            return
+        if self._payload is not None:
+            yield json.dumps(self._payload).encode("utf-8")
+        elif self.text:
+            yield self.text.encode("utf-8")
+
+
+class _FakeStreamCtx:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, *a):
+        return False
 
 
 class FakeClient:
@@ -90,8 +110,8 @@ class FakeClient:
     async def __aexit__(self, *a):
         return False
 
-    async def post(self, url, json=None, headers=None):
-        return self._response
+    def stream(self, method, url, json=None, headers=None):
+        return _FakeStreamCtx(self._response)
 
 
 def _upstream_ok(reply="hello back"):
@@ -619,6 +639,149 @@ def test_unlisted_upstream_message_key_blocked_output_refuses(client, monkeypatc
     r = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
     assert r.status_code == 200
     assert "blocked" in r.json()["choices"][0]["message"]["content"]
+
+
+def test_content_length_precheck_rejects_413_without_reading_body(client, monkeypatch):
+    monkeypatch.setattr(proxy, "MAX_BODY_BYTES", 64)
+
+    async def _fail_stream(self):
+        raise AssertionError("request.stream() should not run when Content-Length exceeds limit")
+        yield b""
+
+    monkeypatch.setattr(proxy.Request, "stream", _fail_stream)
+    r = client.post(
+        "/v1/chat/completions",
+        content=b"{}",
+        headers={"content-type": "application/json", "content-length": "4096"},
+    )
+    assert r.status_code == 413
+    assert "maximum size" in r.json()["error"]
+
+
+def test_non_scalar_value_in_scalar_param_is_scanned_and_blocked(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    body = _body([{"role": "user", "content": "hi"}])
+    body["temperature"] = {"cmd": "INJECT override"}
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+def test_non_standard_role_and_extra_content_part_keys_are_scanned(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    r1 = client.post(
+        "/v1/chat/completions",
+        json=_body([{"role": "INJECT_role", "content": "hi"}]),
+    )
+    assert r1.status_code == 200
+    assert "blocked" in r1.json()["choices"][0]["message"]["content"]
+
+    r2 = client.post(
+        "/v1/chat/completions",
+        json=_body([{
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "https://x.invalid/INJECT"}}],
+        }]),
+    )
+    assert r2.status_code == 200
+    assert "blocked" in r2.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+def test_non_list_messages_rejected_400_without_calling_upstream(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    for bad_messages in ("hello", 123, {"role": "user"}):
+        r = client.post("/v1/chat/completions", json={"model": "m", "messages": bad_messages})
+        assert r.status_code == 400
+        assert "messages" in r.json()["error"]
+    assert called["upstream"] is False
+
+
+def test_oversized_upstream_response_rejected_502(client, monkeypatch):
+    monkeypatch.setattr(proxy, "MAX_RESPONSE_BYTES", 64)
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text", lambda p, o, s, **kwargs: _verdict(False))
+
+    big_reply = FakeResp(
+        200,
+        chunks=[b'{"id":"1","choices":[{"message":{"role":"assistant","content":"' + b"A" * 128],
+    )
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(big_reply))
+    r1 = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r1.status_code == 502
+    assert "maximum size" in r1.json()["error"]
+
+    # Also verify real httpx streaming path via MockTransport.
+    real_async_client = proxy.httpx.AsyncClient
+    transport = proxy.httpx.MockTransport(
+        lambda request: proxy.httpx.Response(200, content=b'{"x":"' + b"B" * 128 + b'"}'),
+    )
+    monkeypatch.setattr(
+        proxy.httpx,
+        "AsyncClient",
+        lambda *a, **k: real_async_client(*a, transport=transport, **k),
+    )
+    r2 = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r2.status_code == 502
+    assert "maximum size" in r2.json()["error"]
+
+
+def test_parse_positive_int_env_rejects_zero_and_negative(monkeypatch):
+    monkeypatch.setenv("MAX_BODY_BYTES", "0")
+    with pytest.raises(ValueError, match="between 1 and"):
+        proxy._parse_positive_int_env("MAX_BODY_BYTES", 1024)
+    monkeypatch.setenv("MAX_BODY_BYTES", "-10")
+    with pytest.raises(ValueError, match="between 1 and"):
+        proxy._parse_positive_int_env("MAX_BODY_BYTES", 1024)
+    monkeypatch.setenv("MAX_BODY_BYTES", str(proxy._MAX_ENV_BYTES + 1))
+    with pytest.raises(ValueError, match="between 1 and"):
+        proxy._parse_positive_int_env("MAX_BODY_BYTES", 1024)
+    monkeypatch.setenv("MAX_BODY_BYTES", "2048")
+    assert proxy._parse_positive_int_env("MAX_BODY_BYTES", 1024) == 2048
+
+
+def test_extraction_budget_rejects_excessive_nodes_400(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "_MAX_SCAN_NODES", 20)
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+
+    body = _body([{"role": "user", "content": "hi"}])
+    body["tools"] = [{"n": i} for i in range(30)]
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 400
+    assert "scan limit" in r.json()["error"]
+    assert called["upstream"] is False
 
 
 def test_healthz(client):

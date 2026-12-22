@@ -8,6 +8,7 @@ import sys
 from llm_security_gates.llmguard_proxy import (
     _ScanDepthError,
     _extract_fragments,
+    _message_text,
     _serialize_for_scan,
     collect_scan_text,
 )
@@ -29,10 +30,8 @@ def fuzz_one_input(data: bytes) -> None:
     try:
         _extract_fragments(parsed)
         _serialize_for_scan(parsed)
-        if isinstance(parsed, list):
-            collect_scan_text(parsed)
-        elif isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
-            collect_scan_text(parsed["messages"])
+        _message_text(parsed)
+        collect_scan_text(parsed)
     except _ScanDepthError:
         pass
 
