@@ -20,6 +20,7 @@ Scanner construction (which pulls in the heavy ``llm-guard`` dependency) happens
 in ``load_scanners`` at startup, so importing this module for testing does not
 require the ML stack; tests inject fakes via ``set_scanners``.
 """
+import json
 import os
 import time
 from contextlib import asynccontextmanager
@@ -148,9 +149,23 @@ def collect_scan_text(messages):
 
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
+    if payload.get("stream"):
+        return JSONResponse({"error": "streaming is not supported by this proxy"},
+                            status_code=400)
+
     messages = payload.get("messages")
-    scan_text = collect_scan_text(messages)
+    scan_parts = [collect_scan_text(messages)]
+    for key in ("tools", "functions"):
+        definition = payload.get(key)
+        if definition:
+            scan_parts.append(json.dumps(definition, sort_keys=True))
+    scan_text = "\n".join(p for p in scan_parts if p)
 
     gin = scan_input(scan_text, _STATE["in"])
     if gin["blocked"]:
@@ -160,14 +175,42 @@ async def chat(request: Request):
     if BACKEND_API_KEY:
         headers["Authorization"] = "Bearer " + BACKEND_API_KEY
     t0 = time.perf_counter()
-    async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client:
-        r = await client.post(BACKEND_URL + "/chat/completions", json=payload, headers=headers)
+    try:
+        async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client:
+            r = await client.post(BACKEND_URL + "/chat/completions", json=payload,
+                                  headers=headers)
+    except httpx.TimeoutException:
+        return JSONResponse({"error": "upstream timeout"}, status_code=504)
+    except httpx.RequestError:
+        return JSONResponse({"error": "upstream connection failed"}, status_code=502)
     upstream_ms = round((time.perf_counter() - t0) * 1000, 1)
     if r.status_code != 200:
         return JSONResponse({"error": "upstream", "status": r.status_code, "body": r.text[:500]},
                             status_code=502)
-    data = r.json()
-    reply = (data.get("choices", [{}])[0].get("message", {}) or {}).get("content", "") or ""
+    try:
+        data = r.json()
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "invalid upstream JSON"}, status_code=502)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "invalid upstream JSON"}, status_code=502)
+
+    reply_parts = []
+    choices = data.get("choices")
+    if isinstance(choices, list):
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            message = choice.get("message")
+            if not isinstance(message, dict):
+                continue
+            content = _message_text(message.get("content"))
+            if content:
+                reply_parts.append(content)
+            for key in ("tool_calls", "function_call"):
+                value = message.get(key)
+                if value:
+                    reply_parts.append(json.dumps(value, sort_keys=True))
+    reply = "\n".join(reply_parts)
 
     gout = scan_output_text(
         scan_text, reply, _STATE["out"],

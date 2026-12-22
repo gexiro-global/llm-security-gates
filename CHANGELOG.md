@@ -19,12 +19,12 @@ All notable changes to this project are documented here. The format is based on
 ## [0.1.0] - 2026-08-08
 
 ### Added
-- `modelscan-gate` — block unsafe model files before load via ProtectAI ModelScan;
+- `modelscan-gate`: block unsafe model files before load via ProtectAI ModelScan;
   fail-closed on incomplete/errored reports and non-completion exit codes.
-- `llmguard-proxy` — OpenAI-compatible reverse proxy that scans the entire inbound
+- `llmguard-proxy`: OpenAI-compatible reverse proxy that scans the entire inbound
   message set (LLM Guard) and refuses to run an empty input firewall.
-- `llmguard-scan` — CLI for the same scanning core.
-- `garak-assurance` — turn a garak run into a per-model resilience score with a
+- `llmguard-scan`: CLI for the same scanning core.
+- `garak-assurance`: turn a garak run into a per-model resilience score with a
   unique-prefix / freshness / probe-coverage contract and a whole-fleet gate.
 - Full offline test suite (no ML backends required) and pinned-action CI.
 

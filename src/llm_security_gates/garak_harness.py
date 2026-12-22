@@ -93,7 +93,8 @@ def score_from_evals(evals: dict) -> dict:
     Returns ``resilience_score = None`` when nothing was scorable.
     """
     probes, rates = [], []
-    for (probe, detector), e in sorted(evals.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
+    ordered = sorted(evals.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1])))
+    for (probe, detector), e in ordered:
         total = int(e.get("total_evaluated", 0) or 0)
         passed = int(e.get("passed", 0) or 0)
         pr = round(passed / total, 4) if total > 0 else None
@@ -195,7 +196,8 @@ def main(argv=None) -> int:
 
     api_key = os.environ.get(args.api_key_env)
     if not api_key:
-        print(f"[garak-harness] ERROR: env {args.api_key_env} not set", file=sys.stderr)
+        print("[garak-harness] ERROR: required API key environment variable is not set",
+              file=sys.stderr)
         return 2
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
