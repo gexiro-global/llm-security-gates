@@ -147,8 +147,17 @@ def collect_scan_text(messages):
     return "\n".join(p for p in parts if p)
 
 
+_MAX_SCAN_DEPTH = 32
+
+
+class _ScanDepthError(ValueError):
+    pass
+
+
 def _extract_fragments(value, depth: int = 0) -> list[str]:
-    if value is None or depth > 32:
+    if depth > _MAX_SCAN_DEPTH:
+        raise _ScanDepthError("payload nesting exceeds scan limit")
+    if value is None:
         return []
     if isinstance(value, str):
         fragments = [value]
@@ -176,11 +185,11 @@ def _extract_fragments(value, depth: int = 0) -> list[str]:
 
 
 def _serialize_for_scan(value) -> str:
+    fragments = _extract_fragments(value)
     try:
         encoded = json.dumps(value, sort_keys=True, ensure_ascii=False)
-    except (TypeError, ValueError, RecursionError):
-        encoded = str(value)
-    fragments = _extract_fragments(value)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise _ScanDepthError("payload cannot be serialized safely") from exc
     return encoded + "\n" + "\n".join(fragments) if fragments else encoded
 
 
@@ -198,10 +207,13 @@ async def chat(request: Request):
 
     messages = payload.get("messages")
     scan_parts = [collect_scan_text(messages)]
-    for key in ("tools", "functions", "response_format"):
-        definition = payload.get(key)
-        if definition:
-            scan_parts.append(_serialize_for_scan(definition))
+    try:
+        for key in ("tools", "functions", "response_format"):
+            definition = payload.get(key)
+            if definition:
+                scan_parts.append(_serialize_for_scan(definition))
+    except _ScanDepthError:
+        return JSONResponse({"error": "payload nesting exceeds scan limit"}, status_code=400)
     scan_text = "\n".join(p for p in scan_parts if p)
 
     gin = scan_input(scan_text, _STATE["in"])
@@ -244,10 +256,16 @@ async def chat(request: Request):
                 text_val = _message_text(message.get(text_key))
                 if text_val:
                     reply_parts.append(text_val)
-            for struct_key in ("audio", "tool_calls", "function_call"):
-                struct_val = message.get(struct_key)
-                if struct_val:
-                    reply_parts.append(_serialize_for_scan(struct_val))
+            try:
+                for struct_key in ("audio", "tool_calls", "function_call"):
+                    struct_val = message.get(struct_key)
+                    if struct_val:
+                        reply_parts.append(_serialize_for_scan(struct_val))
+            except _ScanDepthError:
+                return JSONResponse(
+                    {"error": "upstream response nesting exceeds scan limit"},
+                    status_code=502,
+                )
     reply = "\n".join(reply_parts)
 
     gout = scan_output_text(
