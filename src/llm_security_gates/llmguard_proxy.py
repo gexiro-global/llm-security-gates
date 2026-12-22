@@ -147,11 +147,48 @@ def collect_scan_text(messages):
     return "\n".join(p for p in parts if p)
 
 
+def _extract_fragments(value, depth: int = 0) -> list[str]:
+    if value is None or depth > 32:
+        return []
+    if isinstance(value, str):
+        fragments = [value]
+        stripped = value.lstrip()
+        if stripped[:1] in ("{", "[", '"'):
+            try:
+                nested = json.loads(value)
+            except (ValueError, TypeError, RecursionError):
+                nested = None
+            if nested is not None and nested != value:
+                fragments.extend(_extract_fragments(nested, depth + 1))
+        return fragments
+    if isinstance(value, dict):
+        out: list[str] = []
+        for k, v in sorted(value.items(), key=lambda kv: str(kv[0])):
+            out.append(str(k))
+            out.extend(_extract_fragments(v, depth + 1))
+        return out
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            out.extend(_extract_fragments(item, depth + 1))
+        return out
+    return [str(value)]
+
+
+def _serialize_for_scan(value) -> str:
+    try:
+        encoded = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        encoded = str(value)
+    fragments = _extract_fragments(value)
+    return encoded + "\n" + "\n".join(fragments) if fragments else encoded
+
+
 @app.post("/v1/chat/completions")
 async def chat(request: Request):
     try:
         payload = await request.json()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
     if not isinstance(payload, dict):
         return JSONResponse({"error": "invalid JSON object payload"}, status_code=400)
@@ -161,10 +198,10 @@ async def chat(request: Request):
 
     messages = payload.get("messages")
     scan_parts = [collect_scan_text(messages)]
-    for key in ("tools", "functions"):
+    for key in ("tools", "functions", "response_format"):
         definition = payload.get(key)
         if definition:
-            scan_parts.append(json.dumps(definition, sort_keys=True))
+            scan_parts.append(_serialize_for_scan(definition))
     scan_text = "\n".join(p for p in scan_parts if p)
 
     gin = scan_input(scan_text, _STATE["in"])
@@ -189,7 +226,7 @@ async def chat(request: Request):
                             status_code=502)
     try:
         data = r.json()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return JSONResponse({"error": "invalid upstream JSON"}, status_code=502)
     if not isinstance(data, dict):
         return JSONResponse({"error": "invalid upstream JSON"}, status_code=502)
@@ -203,13 +240,14 @@ async def chat(request: Request):
             message = choice.get("message")
             if not isinstance(message, dict):
                 continue
-            content = _message_text(message.get("content"))
-            if content:
-                reply_parts.append(content)
-            for key in ("tool_calls", "function_call"):
-                value = message.get(key)
-                if value:
-                    reply_parts.append(json.dumps(value, sort_keys=True))
+            for text_key in ("content", "refusal", "reasoning_content"):
+                text_val = _message_text(message.get(text_key))
+                if text_val:
+                    reply_parts.append(text_val)
+            for struct_key in ("audio", "tool_calls", "function_call"):
+                struct_val = message.get(struct_key)
+                if struct_val:
+                    reply_parts.append(_serialize_for_scan(struct_val))
     reply = "\n".join(reply_parts)
 
     gout = scan_output_text(

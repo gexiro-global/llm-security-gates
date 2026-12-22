@@ -306,6 +306,81 @@ def test_injection_in_tools_definition_is_blocked(client, monkeypatch):
     assert called["upstream"] is False
 
 
+def test_injection_in_response_format_json_schema_is_blocked(client, monkeypatch):
+    called = {"upstream": False}
+
+    def _should_not_run(*a, **k):
+        called["upstream"] = True
+        return FakeClient(_upstream_ok())
+
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict("INJECT" in t))
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", _should_not_run)
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "out",
+                "schema": {"type": "object", "description": "INJECT secret"},
+            },
+        },
+    }
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+    assert called["upstream"] is False
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "refusal"])
+def test_reasoning_content_and_refusal_blocked_output_refuses(client, monkeypatch, field):
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text",
+                        lambda p, o, s, **kwargs: _verdict("LEAK" in o))
+    upstream = FakeResp(200, {
+        "id": "cmpl-field", "object": "chat.completion",
+        "choices": [{"index": 0, "message": {
+            "role": "assistant", "content": "safe", field: "internal LEAK",
+        }}],
+    })
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(upstream))
+    r = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r.status_code == 200
+    assert "blocked" in r.json()["choices"][0]["message"]["content"]
+
+
+def test_audio_transcript_and_escaped_tool_args_blocked_output(client, monkeypatch):
+    monkeypatch.setattr(proxy, "scan_input", lambda t, s: _verdict(False))
+    monkeypatch.setattr(proxy, "scan_output_text",
+                        lambda p, o, s, **kwargs: _verdict("INJECT" in o or "\u017c" in o))
+
+    escaped_args = FakeResp(200, {
+        "id": "cmpl-esc", "object": "chat.completion",
+        "choices": [{"index": 0, "message": {
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": "call_esc", "type": "function",
+                            "function": {"name": "run",
+                                         "arguments": "{\"cmd\": \"\\u0049NJECT\"}"}}],
+        }}],
+    })
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(escaped_args))
+    r1 = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r1.status_code == 200
+    assert "blocked" in r1.json()["choices"][0]["message"]["content"]
+
+    audio_resp = FakeResp(200, {
+        "id": "cmpl-aud", "object": "chat.completion",
+        "choices": [{"index": 0, "message": {
+            "role": "assistant", "content": None,
+            "audio": {"id": "aud_1", "transcript": "secret \u017c"},
+        }}],
+    })
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **k: FakeClient(audio_resp))
+    r2 = client.post("/v1/chat/completions", json=_body([{"role": "user", "content": "hi"}]))
+    assert r2.status_code == 200
+    assert "blocked" in r2.json()["choices"][0]["message"]["content"]
+
+
 def test_healthz(client):
     r = client.get("/healthz")
     assert r.status_code == 200
